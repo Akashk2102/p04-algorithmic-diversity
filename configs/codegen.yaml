@@ -2,8 +2,11 @@ data:
   path: data/opencode_sample.jsonl
   limit: 2000
 retrieval:
+  backend: faiss
+  embedding_model: all-MiniLM-L6-v2
   k: 5
   lambda_diversity: 0.65
+  max_prompt_tokens: 1500
   seed: 42
 generation:
   # Local Ollama configuration

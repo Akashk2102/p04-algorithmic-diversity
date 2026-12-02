@@ -1,4 +1,18 @@
 {
+  "cleaning": {
+    "raw_records": 2000,
+    "removed_invalid": 0,
+    "removed_exact_duplicates": 0,
+    "cleaned_records": 2000
+  },
+  "backend": "faiss",
+  "embedding_model": "all-MiniLM-L6-v2",
+  "max_prompt_tokens": 1500,
+  "seeds": [
+    42,
+    43,
+    44
+  ],
   "records": 2000,
   "unique_problem_ids": 1983,
   "duplicate_problem_ids": 17,
@@ -36,6 +50,11 @@
   },
   "avg_input_tokens": 324.0045,
   "avg_solution_tokens": 128.5815,
+  "split_sizes": {
+    "train": 1397,
+    "dev": 203,
+    "test": 400
+  },
   "split_problem_id_overlap": {
     "train_test": 0,
     "train_dev": 0,

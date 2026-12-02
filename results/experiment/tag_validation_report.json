@@ -1,0 +1,185 @@
+{
+  "num_gold_cases": 12,
+  "exact_match_cases": 8,
+  "micro_precision": 0.9047619047619048,
+  "micro_recall": 0.8636363636363636,
+  "micro_f1": 0.8837209302325582,
+  "tp": 19,
+  "fp": 2,
+  "fn": 3,
+  "cases": [
+    {
+      "id": "gold_bfs_shortest_path",
+      "gold_tags": [
+        "dfs",
+        "graph",
+        "queue_bfs"
+      ],
+      "predicted_tags": [
+        "dfs",
+        "graph",
+        "queue_bfs"
+      ],
+      "false_positives": [],
+      "false_negatives": [],
+      "exact_match": true
+    },
+    {
+      "id": "gold_dp_knapsack",
+      "gold_tags": [
+        "dynamic_programming"
+      ],
+      "predicted_tags": [
+        "dynamic_programming"
+      ],
+      "false_positives": [],
+      "false_negatives": [],
+      "exact_match": true
+    },
+    {
+      "id": "gold_binary_search",
+      "gold_tags": [
+        "binary_search",
+        "sorting"
+      ],
+      "predicted_tags": [
+        "binary_search"
+      ],
+      "false_positives": [],
+      "false_negatives": [
+        "sorting"
+      ],
+      "exact_match": false
+    },
+    {
+      "id": "gold_two_pointer_window",
+      "gold_tags": [
+        "sliding_window",
+        "two_pointer"
+      ],
+      "predicted_tags": [
+        "sliding_window",
+        "two_pointer"
+      ],
+      "false_positives": [],
+      "false_negatives": [],
+      "exact_match": true
+    },
+    {
+      "id": "gold_heap_dijkstra",
+      "gold_tags": [
+        "graph",
+        "hash_map",
+        "heap"
+      ],
+      "predicted_tags": [
+        "graph",
+        "heap",
+        "queue_bfs"
+      ],
+      "false_positives": [
+        "queue_bfs"
+      ],
+      "false_negatives": [
+        "hash_map"
+      ],
+      "exact_match": false
+    },
+    {
+      "id": "gold_union_find",
+      "gold_tags": [
+        "union_find"
+      ],
+      "predicted_tags": [
+        "union_find"
+      ],
+      "false_positives": [],
+      "false_negatives": [],
+      "exact_match": true
+    },
+    {
+      "id": "gold_trees_lca",
+      "gold_tags": [
+        "trees"
+      ],
+      "predicted_tags": [
+        "trees"
+      ],
+      "false_positives": [],
+      "false_negatives": [],
+      "exact_match": true
+    },
+    {
+      "id": "gold_backtracking",
+      "gold_tags": [
+        "backtracking"
+      ],
+      "predicted_tags": [
+        "backtracking"
+      ],
+      "false_positives": [],
+      "false_negatives": [],
+      "exact_match": true
+    },
+    {
+      "id": "gold_bit_manipulation",
+      "gold_tags": [
+        "bit_manipulation"
+      ],
+      "predicted_tags": [
+        "backtracking",
+        "bit_manipulation"
+      ],
+      "false_positives": [
+        "backtracking"
+      ],
+      "false_negatives": [],
+      "exact_match": false
+    },
+    {
+      "id": "gold_prefix_math",
+      "gold_tags": [
+        "math",
+        "prefix_sum"
+      ],
+      "predicted_tags": [
+        "math",
+        "prefix_sum"
+      ],
+      "false_positives": [],
+      "false_negatives": [],
+      "exact_match": true
+    },
+    {
+      "id": "gold_stack_string",
+      "gold_tags": [
+        "stack",
+        "string"
+      ],
+      "predicted_tags": [
+        "stack",
+        "string"
+      ],
+      "false_positives": [],
+      "false_negatives": [],
+      "exact_match": true
+    },
+    {
+      "id": "gold_hash_greedy_sort",
+      "gold_tags": [
+        "greedy",
+        "hash_map",
+        "sorting"
+      ],
+      "predicted_tags": [
+        "greedy",
+        "sorting"
+      ],
+      "false_positives": [],
+      "false_negatives": [
+        "hash_map"
+      ],
+      "exact_match": false
+    }
+  ]
+}

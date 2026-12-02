@@ -1,73 +1,59 @@
 # P04 — Algorithmic Diversity Retrieval for Code Generation
 
-This is the **minimal implementation of P04** from the LLM Research Project Handbook.
+This project implements and evaluates **Algorithmic Diversity Retrieval for Code Generation** on the **NVIDIA OpenCodeReasoning** dataset.
 
-**Dataset:** NVIDIA OpenCodeReasoning.
+## Architecture & Features
 
-## What the handbook asks for
-
-The project compares four retrieval strategies at the same prompt budget:
-1. Random retrieval
-2. Semantic nearest-neighbour retrieval
-3. Maximal Marginal Relevance (MMR)
-4. Proposed algorithm-aware retrieval
-
-The proposed method selects examples that are relevant to the target while reducing algorithmic redundancy. The handbook asks for evaluation using execution accuracy, algorithm coverage, prompt tokens, and failure types, plus dataset EDA, leakage controls, baseline/ablation tables, efficiency results, error taxonomy, reproducible code, and limitations.
-
-## Included
-
-- Dataset preparation for NVIDIA OpenCodeReasoning
-- Problem-ID grouped train/dev/test split for leakage control
-- The four required retrieval methods
-- Algorithmic tags and diversity scoring
-- Baseline table
-- Required ablation table
-- EDA + leakage report
-- Retrieval efficiency measurement
-- Reproducible tests
+- **Data Cleaning & Leakage Control ([`src/data.py`](src/data.py), [`pipelines/prepare_dataset.py`](pipelines/prepare_dataset.py))**:
+  - Removes invalid records and exact duplicates via `clean_and_deduplicate`.
+  - Enforces `GroupShuffleSplit` grouped by `problem_id` (70% train / 10% dev / 20% test) with strict **0 overlap** across splits.
+- **Dense Embeddings + FAISS + 19 Algorithm Tags ([`src/features.py`](src/features.py))**:
+  - Encodes code + problem statements with **Sentence Transformers (`all-MiniLM-L6-v2`)** indexed via **FAISS (`IndexFlatIP`)**, with a TF-IDF fast fallback for offline unit tests.
+  - Tags 19 core algorithmic categories (`graph`, `queue_bfs`, `dfs`, `trees`, `backtracking`, `dynamic_programming`, `binary_search`, `sorting`, `greedy`, `two_pointer`, `sliding_window`, `prefix_sum`, `heap`, `hash_map`, `string`, `math`, `bit_manipulation`, `union_find`, plus structural markers).
+- **Label Validation ([`pipelines/validate_labels.py`](pipelines/validate_labels.py))**:
+  - Audits automated tags against 12 gold-labeled cases (Micro Precision: **0.9048**, Recall: **0.8636**, F1: **0.8837**).
+- **Four Retrieval Strategies Under an Equal Prompt-Token Budget ([`src/retrieval.py`](src/retrieval.py))**:
+  1. `random`
+  2. `semantic` (FAISS nearest-neighbour)
+  3. `mmr` (Maximal Marginal Relevance)
+  4. `algorithm_aware` (greedy marginal gain balancing target relevance, query algorithm overlap, and pairwise algorithmic redundancy)
+- **Evaluation, Metrics & Visualizations ([`src/evaluation.py`](src/evaluation.py), [`pipelines/generate_charts.py`](pipelines/generate_charts.py))**:
+  - Computes **Query Algorithm Coverage**, **Recall@K**, **MRR**, **Mean Pairwise Algorithm Similarity**, **Prompt Tokens**, **Retrieval Latency**, and **Multi-Seed Mean/Std** (`seeds: [42, 43, 44]`).
+  - Generates Matplotlib/Seaborn charts in `figures/`.
+- **Sandboxed Execution Evaluator ([`src/executor.py`](src/executor.py))**:
+  - Executes untrusted generated Python in isolated `python -I` subprocesses inside ephemeral temp directories with stripped environment secrets, blocked socket/network calls, restricted filesystem writes, POSIX CPU/memory `rlimit` (on Linux/Unix), and hard 3.0s timeouts.
 
 ## Run
 
 ```bash
 pip install -r requirements.txt
-python -m pipelines.prepare_dataset --limit 10000
+pytest -q
+python -m pipelines.validate_labels
 python -m pipelines.run_experiment --config configs/experiment.yaml
+python -m pipelines.generate_charts
 ```
 
-For a local check without the NVIDIA dataset:
+Or run everything at once via the master runner:
 
 ```bash
-python -m pipelines.run_experiment --config configs/demo.yaml
-pytest -q
+python run_all.py
 ```
 
-### End-to-End Execution Accuracy & Failure Analysis
+### End-to-End Code Generation & Execution
 
-1. Extract execution cases from the dataset:
+1. Extract execution cases:
    ```bash
    python -m pipelines.create_execution_cases
    ```
-
 2. Run code generation evaluation:
-   - **Via Local Ollama** (recommended model for 4GB GPUs like RTX 2050 is `1.5b` or `3b` to avoid CPU offload timeouts):
+   - **Local Ollama (`qwen2.5-coder:1.5b`)**:
      ```bash
      ollama run qwen2.5-coder:1.5b
      python -m pipelines.run_codegen_eval --config configs/codegen.yaml
      ```
-   - **Via Gemini API** (uses your `GEMINI_API_KEY`):
+   - **Gemini API**:
      ```bash
      python -m pipelines.run_codegen_eval --config configs/codegen_gemini.yaml
      ```
 
-Results are saved to `results/codegen/` (`execution_accuracy_table.csv`, `error_taxonomy.csv`, `codegen_results.csv`).
-
-## Scope note
-
-The handbook does **not** prescribe a particular code-generation model or programming language. Therefore no unrelated UI, web app, database, deployment layer, or extra AI feature is included. End-to-end **execution accuracy and failure-type analysis require selecting a code generator and an executable benchmark setup**; those choices are not specified in the handbook and are intentionally left as the experiment's model/evaluation configuration rather than invented as project requirements.
-
-## Limitations
-
-1. **Rule-based Algorithmic Representations**: Algorithmic diversity is computed over 16 core algorithmic families (dynamic programming, two-pointer, BFS/DFS, binary search, heaps, greedy, prefix sums, etc.) and structural syntactic markers. While interpretable and fast ($O(1)$ tag evaluation), rule-based tagging cannot detect latent or composite algorithmic strategies that deep neural code representations or program dependency graphs might identify.
-2. **Dataset Domain Specificity**: NVIDIA OpenCodeReasoning is centered on competitive programming problems in Python 3. Industrial software engineering workloads (e.g., microservices, database transactions, GUI frameworks) exhibit different redundancy patterns not captured by standard algorithmic problem corpora.
-3. **Execution Sandbox Constraints**: The execution evaluator tests standard competitive programming I/O with a 3.0-second timeout per test case. Interactive problems requiring bidirectional inter-process communication or problems with multiple valid outputs (e.g., any valid topological order) require problem-specific test harnesses.
-4. **Model Scale & Sensitivity**: Smaller locally-hosted models (such as 1.5B parameters) produce lower absolute pass rates (~10%) due to raw reasoning capacity constraints, though relative retrieval gains remain observable. Larger LLMs or commercial APIs provide higher absolute execution pass rates.
+Outputs are saved to `results/experiment/`, `results/codegen/`, and `figures/`.

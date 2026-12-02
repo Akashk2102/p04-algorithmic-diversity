@@ -4,4 +4,8 @@ scikit-learn
 scipy
 pyyaml
 datasets
+sentence-transformers
+faiss-cpu
+matplotlib
+seaborn
 pytest

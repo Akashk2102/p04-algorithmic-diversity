@@ -6,16 +6,42 @@ import urllib.request
 from typing import Iterable
 
 
-def build_prompt(query: dict, demonstrations: Iterable[dict]) -> str:
-    blocks = [
+def _truncate_tokens(text: str, max_tokens: int) -> str:
+    words = text.split()
+    if len(words) <= max_tokens:
+        return text
+    return " ".join(words[:max_tokens]) + " ..."
+
+
+def build_prompt(query: dict, demonstrations: Iterable[dict], max_prompt_tokens: int | None = None) -> str:
+    header = [
         "You are a competitive programming code generator.",
         "Solve the target problem in Python 3. Return only executable Python code.",
         "Use the demonstrations as examples, but solve the target problem yourself.",
     ]
+    target_block = f"\n--- Target Problem ---\n{query['input']}\n\nReturn only Python code."
+    demo_blocks = []
+
+    if max_prompt_tokens is None:
+        for n, d in enumerate(demonstrations, 1):
+            demo_blocks.append(f"\n--- Demonstration {n} ---\nProblem:\n{d['input']}\nSolution:\n{d['solution']}")
+        return "\n".join(header + demo_blocks + [target_block])
+
+    overhead = len((" ".join(header) + " " + target_block).split())
+    remaining = max(120, max_prompt_tokens - overhead)
     for n, d in enumerate(demonstrations, 1):
-        blocks.append(f"\n--- Demonstration {n} ---\nProblem:\n{d['input']}\nSolution:\n{d['solution']}")
-    blocks.append(f"\n--- Target Problem ---\n{query['input']}\n\nReturn only Python code.")
-    return "\n".join(blocks)
+        block = f"\n--- Demonstration {n} ---\nProblem:\n{d['input']}\nSolution:\n{d['solution']}"
+        cost = len(block.split())
+        if cost <= remaining:
+            demo_blocks.append(block)
+            remaining -= cost
+        elif remaining > 80 and not demo_blocks:
+            demo_blocks.append(_truncate_tokens(block, remaining))
+            remaining = 0
+            break
+        else:
+            break
+    return "\n".join(header + demo_blocks + [target_block])
 
 
 def _extract_code(text: str) -> str:
@@ -74,7 +100,7 @@ def generate(prompt: str, cfg: dict) -> str:
         api_key = os.getenv(api_key_env, "")
         if not api_key:
             raise ValueError(f"Environment variable {api_key_env} is not set or empty.")
-        model = cfg.get("model", "gemini-1.5-flash")
+        model = cfg.get("model", "gemini-2.5-flash")
         return generate_openai_compatible(
             prompt, model, base_url, api_key,
             temperature=float(cfg.get("temperature", 0.0)),

@@ -31,6 +31,36 @@ def normalize_record(row: dict, idx: int) -> dict:
     }
 
 
+def clean_and_deduplicate(rows: list[dict]) -> tuple[list[dict], dict]:
+    """Remove invalid records (missing prompt or solution) and exact duplicates."""
+    cleaned: list[dict] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    removed_invalid = 0
+    removed_duplicates = 0
+
+    for row in rows:
+        inp = str(row.get("input", "")).strip()
+        sol = str(row.get("solution", "")).strip()
+        pid = str(row.get("problem_id", "")).strip()
+        if not inp or not sol or not pid or inp == "None" or sol == "None":
+            removed_invalid += 1
+            continue
+        dedup_key = (pid, sol)
+        if dedup_key in seen_pairs:
+            removed_duplicates += 1
+            continue
+        seen_pairs.add(dedup_key)
+        cleaned.append(row)
+
+    stats = {
+        "raw_records": len(rows),
+        "removed_invalid": removed_invalid,
+        "removed_exact_duplicates": removed_duplicates,
+        "cleaned_records": len(cleaned),
+    }
+    return cleaned, stats
+
+
 def group_split(rows: list[dict], test_size: float, dev_size: float, seed: int = 42):
     groups = np.array([r["problem_id"] for r in rows])
     idx = np.arange(len(rows))

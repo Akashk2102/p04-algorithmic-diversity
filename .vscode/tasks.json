@@ -1,0 +1,62 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Auto-Run Everything (Project 04)",
+            "type": "shell",
+            "command": "${workspaceFolder}/venv/Scripts/python.exe run_all.py",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": true,
+                "panel": "shared",
+                "showReuseMessage": true,
+                "clear": true
+            },
+            "runOptions": {
+                "runOn": "folderOpen"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Run Retrieval Experiment (400 Queries)",
+            "type": "shell",
+            "command": "${workspaceFolder}/venv/Scripts/python.exe -m pipelines.run_experiment --config configs/experiment.yaml",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": true,
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Run Fast Demo Experiment (10 Queries)",
+            "type": "shell",
+            "command": "${workspaceFolder}/venv/Scripts/python.exe -m pipelines.run_experiment --config configs/demo.yaml",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": true,
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Run Codegen Evaluation (Local Ollama)",
+            "type": "shell",
+            "command": "${workspaceFolder}/venv/Scripts/python.exe -m pipelines.run_codegen_eval --config configs/codegen.yaml",
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": true,
+                "panel": "shared"
+            },
+            "problemMatcher": []
+        }
+    ]
+}
