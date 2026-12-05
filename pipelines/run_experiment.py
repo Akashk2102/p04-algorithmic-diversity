@@ -1,122 +1,154 @@
 from __future__ import annotations
 import argparse
 import json
-import random
 import time
 from pathlib import Path
 import yaml
 import pandas as pd
 from src.data import clean_and_deduplicate, group_split, load_jsonl, normalize_record
-from src.evaluation import mrr_score, recall_at_k
+from src.evaluation import budget_eligible_pool_tags, set_metrics
 from src.features import FeatureStore, jaccard
-from src.retrieval import estimate_demo_tokens
+from src.retrieval import Retriever, estimate_demo_tokens
 
-METHODS = ("random", "semantic", "mmr", "algorithm_aware")
-
-
-def _filter_by_budget(pool: list[int], doc_tokens: list[int], used: int, selected: list[int], max_tokens: int | None):
-    if max_tokens is None:
-        return pool
-    fitting = [i for i in pool if used + doc_tokens[i] <= max_tokens]
-    if fitting or selected:
-        return fitting
-    return [min(pool, key=lambda i: doc_tokens[i])] if pool else []
+METHODS = ("random", "semantic", "mmr", "algorithm_aware", "hybrid", "hybrid_rerank")
 
 
-def retrieve_all(train, query, features, doc_tokens, k, lam, seed, max_prompt_tokens=None):
-    pool = list(range(len(train)))
-    rng = random.Random(seed)
-
-    selections = {}
-    timings = {}
-
-    # 1. Random Retrieval (under equal prompt-token budget)
-    start = time.perf_counter()
-    shuffled = pool.copy()
-    rng.shuffle(shuffled)
-    if max_prompt_tokens is None:
-        selections["random"] = shuffled[: min(k, len(shuffled))]
-    else:
-        sel, used = [], 0
-        for i in shuffled:
-            if len(sel) >= k:
-                break
-            if used + doc_tokens[i] <= max_prompt_tokens or not sel:
-                sel.append(i)
-                used += doc_tokens[i]
-        selections["random"] = sel
-    timings["random"] = (time.perf_counter() - start) * 1000
-
-    # 2. Semantic Retrieval (FAISS dense index or TF-IDF cosine similarity)
-    start = time.perf_counter()
-    rel = features.semantic_scores(query["input"])
-    ranked = sorted(pool, key=lambda i: rel[i], reverse=True)
-    if max_prompt_tokens is None:
-        selections["semantic"] = ranked[:k]
-    else:
-        sel, used = [], 0
-        for i in ranked:
-            if len(sel) >= k:
-                break
-            if used + doc_tokens[i] <= max_prompt_tokens or not sel:
-                sel.append(i)
-                used += doc_tokens[i]
-        selections["semantic"] = sel
-    timings["semantic"] = (time.perf_counter() - start) * 1000
-
-    qtags = features.query_tags(query["input"])
-
-    def greedy(use_tags: bool, use_sum_redundancy: bool, lambda_weight: float):
-        remaining = pool.copy()
-        selected = []
-        used = 0
-        while remaining and len(selected) < k:
-            candidates = _filter_by_budget(remaining, doc_tokens, used, selected, max_prompt_tokens)
-            if not candidates:
-                break
-
-            def score(i):
-                relevance = float(rel[i])
-                if use_tags:
-                    relevance = 0.75 * relevance + 0.25 * jaccard(features.tags[i], qtags)
-                if use_sum_redundancy:
-                    redundancy = sum(features.algorithm_similarity(i, j) for j in selected)
-                else:
-                    redundancy = max((features.algorithm_similarity(i, j) for j in selected), default=0.0)
-                return relevance - lambda_weight * redundancy
-
-            best = max(candidates, key=score)
-            selected.append(best)
-            used += doc_tokens[best]
-            remaining.remove(best)
-        return selected
-
-    # 3. MMR (Maximal Marginal Relevance: max pairwise redundancy)
-    start = time.perf_counter()
-    selections["mmr"] = greedy(use_tags=False, use_sum_redundancy=False, lambda_weight=lam)
-    timings["mmr"] = (time.perf_counter() - start) * 1000
-
-    # 4. Algorithm-aware (Proposed: semantic + query tag relevance + sum pairwise redundancy)
-    start = time.perf_counter()
-    selections["algorithm_aware"] = greedy(use_tags=True, use_sum_redundancy=True, lambda_weight=lam)
-    timings["algorithm_aware"] = (time.perf_counter() - start) * 1000
-
-    return selections, timings
+def _query_without_solution(row: dict) -> dict:
+    """Strip solution before passing a query to any retriever or re-ranker."""
+    return {"id": row["id"], "problem_id": row["problem_id"], "input": row["input"]}
 
 
-def metrics(train, query, features, selected):
-    tags = [features.tags[i] for i in selected]
-    qtags = features.query_tags(query["input"])
-    union = set().union(*tags) if tags else set()
-    sims = [jaccard(tags[a], tags[b]) for a in range(len(tags)) for b in range(a + 1, len(tags))]
-    return {
-        "algorithm_coverage": len(union),
-        "query_algorithm_coverage": len(union & qtags),
-        "recall_at_k": recall_at_k(qtags, tags),
-        "mrr": mrr_score(qtags, tags),
-        "mean_pair_algorithm_similarity": sum(sims) / len(sims) if sims else 0.0,
-        "prompt_tokens": sum(len((train[i]["input"] + "\n" + train[i]["solution"]).split()) for i in selected),
-    }
+def _evaluate_split(
+    train: list[dict],
+    queries: list[dict],
+    retriever: Retriever,
+    seed: int,
+    include_hybrid: bool = True,
+) -> list[dict]:
+    eligible_tags = budget_eligible_pool_tags(
+        retriever.features,
+        doc_tokens=retriever.doc_tokens,
+        max_prompt_tokens=retriever.max_prompt_tokens,
+    )
+    records = []
+    for qi, q in enumerate(queries):
+        q_safe = _query_without_solution(q)
+        selections, timings = retriever.retrieve_all_timed(
+            q_safe, seed_offset=qi, include_hybrid=include_hybrid
+        )
+        for method, selected in selections.items():
+            m = set_metrics(
+                train,
+                retriever.features,
+                0,
+                selected,
+                query_row=q,
+                doc_tokens=retriever.doc_tokens,
+                max_prompt_tokens=retriever.max_prompt_tokens,
+                k=retriever.k,
+                eligible_tags=eligible_tags,
+            )
+            records.append({
+                "seed": seed,
+                "query_id": q["id"],
+                "problem_id": q["problem_id"],
+                "method": method,
+                "k": len(selected),
+                "stage1_ms": timings[method]["stage1_ms"],
+                "rerank_ms": timings[method]["rerank_ms"],
+                "retrieval_ms": timings[method]["retrieval_ms"],
+                **m,
+            })
+    return records
+
+
+def run_dev_sweep(
+    train: list[dict],
+    dev: list[dict],
+    features: FeatureStore,
+    doc_tokens: list[int],
+    k: int,
+    lam: float,
+    seed: int,
+    max_prompt_tokens: int | None,
+) -> pd.DataFrame:
+    """Sweep hybrid fusion mode, alpha/rrf_k, and rerank_top_m strictly on the dev split."""
+    features.warm_queries([q["input"] for q in dev])
+    eligible_tags = budget_eligible_pool_tags(
+        features, doc_tokens=doc_tokens, max_prompt_tokens=max_prompt_tokens
+    )
+
+    grid: list[tuple[str, float, int, int]] = []
+    for fusion in ("rrf", "minmax"):
+        rrf_ks = (20, 60) if fusion == "rrf" else (60,)
+        for rrf_k in rrf_ks:
+            for alpha in (0.3, 0.5, 0.7):
+                for top_m in (25, 50, 100):
+                    grid.append((fusion, alpha, rrf_k, top_m))
+
+    rows_out = []
+    for fusion, alpha, rrf_k, top_m in grid:
+        retriever = Retriever(
+            train,
+            k=k,
+            lambda_diversity=lam,
+            seed=seed,
+            max_prompt_tokens=max_prompt_tokens,
+            features=features,
+            hybrid_fusion=fusion,
+            hybrid_alpha=alpha,
+            rrf_k=rrf_k,
+            rerank_top_m=top_m,
+        )
+        for q in dev:
+            q_safe = _query_without_solution(q)
+            t0 = time.perf_counter()
+            hyb_scores = features.hybrid_scores(
+                q_safe["input"], alpha=alpha, fusion=fusion, rrf_k=rrf_k
+            )
+            hyb_ranked = sorted(range(len(train)), key=lambda i: hyb_scores[i], reverse=True)
+            hyb_sel = retriever._pack_ranked(hyb_ranked)
+            hyb_ms = (time.perf_counter() - t0) * 1000
+
+            rr_sel, rr_timings = retriever.hybrid_rerank(q_safe, return_timings=True)
+
+            for method, sel, timings in (
+                ("hybrid", hyb_sel, {"stage1_ms": hyb_ms, "rerank_ms": 0.0, "retrieval_ms": hyb_ms}),
+                ("hybrid_rerank", rr_sel, rr_timings),
+            ):
+                m = set_metrics(
+                    train,
+                    features,
+                    0,
+                    sel,
+                    query_row=q,
+                    doc_tokens=doc_tokens,
+                    max_prompt_tokens=max_prompt_tokens,
+                    k=k,
+                    eligible_tags=eligible_tags,
+                )
+                rows_out.append({
+                    "fusion": fusion,
+                    "alpha": alpha,
+                    "rrf_k": rrf_k if fusion == "rrf" else None,
+                    "rerank_top_m": top_m,
+                    "method": method,
+                    "stage1_ms": timings["stage1_ms"],
+                    "rerank_ms": timings["rerank_ms"],
+                    "retrieval_ms": timings["retrieval_ms"],
+                    **m,
+                })
+
+    df = pd.DataFrame(rows_out)
+    summary = (
+        df.groupby(["fusion", "alpha", "rrf_k", "rerank_top_m", "method"], dropna=False, as_index=False)
+        .mean(numeric_only=True)
+        .sort_values(
+            by=["method", "gold_ndcg_at_k", "gold_recall_at_k", "mean_pair_algorithm_similarity"],
+            ascending=[True, False, False, True],
+        )
+    )
+    return summary
 
 
 def _run_ablation(train, test, features, doc_tokens, k, max_prompt_tokens, lam_default):
@@ -129,31 +161,40 @@ def _run_ablation(train, test, features, doc_tokens, k, max_prompt_tokens, lam_d
         ("lambda_0.65", True, True, 0.65),
         ("lambda_0.95", True, True, 0.95),
     ]
+    eligible_tags = budget_eligible_pool_tags(
+        features, doc_tokens=doc_tokens, max_prompt_tokens=max_prompt_tokens
+    )
+    retriever = Retriever(
+        train,
+        k=k,
+        lambda_diversity=lam_default,
+        max_prompt_tokens=max_prompt_tokens,
+        features=features,
+    )
     pool_all = list(range(len(train)))
     for q in test:
-        rel = features.semantic_scores(q["input"])
-        qtags = features.query_tags(q["input"])
+        q_safe = _query_without_solution(q)
+        rel = features.semantic_scores(q_safe["input"])
         for vname, use_tags, use_sum, lam in variants:
-            remaining = pool_all.copy()
-            selected = []
-            used = 0
-            while remaining and len(selected) < k:
-                candidates = _filter_by_budget(remaining, doc_tokens, used, selected, max_prompt_tokens)
-                if not candidates:
-                    break
-
-                def score(i):
-                    r = float(rel[i])
-                    if use_tags:
-                        r = 0.75 * r + 0.25 * jaccard(features.tags[i], qtags)
-                    pen = sum(features.algorithm_similarity(i, j) for j in selected) if use_sum else 0.0
-                    return r - lam * pen
-
-                best = max(candidates, key=score)
-                selected.append(best)
-                used += doc_tokens[best]
-                remaining.remove(best)
-            res = metrics(train, q, features, selected)
+            selected = retriever._greedy_select(
+                pool_all,
+                rel,
+                q_safe["input"],
+                use_query_tags=use_tags,
+                use_sum_redundancy=use_sum,
+                lambda_weight=lam,
+            )
+            res = set_metrics(
+                train,
+                features,
+                0,
+                selected,
+                query_row=q,
+                doc_tokens=doc_tokens,
+                max_prompt_tokens=max_prompt_tokens,
+                k=k,
+                eligible_tags=eligible_tags,
+            )
             rows_out.append({"query_id": q["id"], "variant": vname, **res})
     return pd.DataFrame(rows_out)
 
@@ -161,6 +202,16 @@ def _run_ablation(train, test, features, doc_tokens, k, max_prompt_tokens, lam_d
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
+    ap.add_argument(
+        "--dev-only",
+        action="store_true",
+        help="Run only the seed-42 dev-split tuning sweep without evaluating the test split.",
+    )
+    ap.add_argument(
+        "--dev-sweep",
+        action="store_true",
+        help="Run seed-42 dev-split sweep before running the 3-seed test evaluation.",
+    )
     args = ap.parse_args()
 
     cfg = yaml.safe_load(Path(args.config).read_text())
@@ -178,9 +229,29 @@ def main():
     seeds = ret_cfg.get("seeds") or [ret_cfg.get("seed", 42)]
     k = int(ret_cfg["k"])
     lam = float(ret_cfg["lambda_diversity"])
+    hybrid_fusion = ret_cfg.get("hybrid_fusion", "rrf")
+    hybrid_alpha = float(ret_cfg.get("hybrid_alpha", 0.5))
+    rrf_k = int(ret_cfg.get("rrf_k", 60))
+    rerank_top_m = int(ret_cfg.get("rerank_top_m", 50))
 
     out = Path(cfg["output"]["dir"])
     out.mkdir(parents=True, exist_ok=True)
+
+    if args.dev_only or args.dev_sweep:
+        dev_seed = int(seeds[0])
+        train_dev_s, dev_s, _ = group_split(rows, eval_cfg["test_size"], eval_cfg["dev_size"], dev_seed)
+        dev_cache = (out / "faiss_cache" / f"seed_{dev_seed}") if backend == "faiss" else None
+        dev_features = FeatureStore(train_dev_s, backend=backend, embedding_model=emb_model, cache_dir=dev_cache)
+        dev_tokens = [estimate_demo_tokens(r) for r in train_dev_s]
+        dev_summary = run_dev_sweep(
+            train_dev_s, dev_s, dev_features, dev_tokens, k, lam, dev_seed, max_prompt_tokens
+        )
+        dev_summary.to_csv(out / "dev_tuning_table.csv", index=False)
+        print(f"=== Dev Split Tuning Sweep (seed={dev_seed}, dev_queries={len(dev_s)}, train_pool={len(train_dev_s)}) ===")
+        print(dev_summary.to_string(index=False))
+        print(f"\nDev tuning results saved to: {out / 'dev_tuning_table.csv'}")
+        if args.dev_only:
+            return
 
     all_records = []
     seed_summaries = []
@@ -188,31 +259,29 @@ def main():
 
     for s_idx, seed in enumerate(seeds):
         train, dev, test = group_split(rows, eval_cfg["test_size"], eval_cfg["dev_size"], seed)
-        cache_dir = out / "faiss_cache" if backend == "faiss" and s_idx == 0 else None
+        # Strict per-seed train-only cache directory so seeds never share an index.
+        cache_dir = (out / "faiss_cache" / f"seed_{seed}") if backend == "faiss" else None
         features = FeatureStore(train, backend=backend, embedding_model=emb_model, cache_dir=cache_dir)
         features.warm_queries([q["input"] for q in test])
         doc_tokens = [estimate_demo_tokens(r) for r in train]
+        retriever = Retriever(
+            train,
+            k=k,
+            lambda_diversity=lam,
+            seed=seed,
+            max_prompt_tokens=max_prompt_tokens,
+            features=features,
+            hybrid_fusion=hybrid_fusion,
+            hybrid_alpha=hybrid_alpha,
+            rrf_k=rrf_k,
+            rerank_top_m=rerank_top_m,
+        )
 
         if s_idx == 0:
             primary_split_data = (train, dev, test, features, doc_tokens)
 
-        seed_records = []
-        for qi, q in enumerate(test):
-            selections, timings = retrieve_all(
-                train, q, features, doc_tokens, k, lam, seed + qi, max_prompt_tokens=max_prompt_tokens
-            )
-            for method, selected in selections.items():
-                rec = {
-                    "seed": seed,
-                    "query_id": q["id"],
-                    "problem_id": q["problem_id"],
-                    "method": method,
-                    "k": len(selected),
-                    "retrieval_ms": timings[method],
-                    **metrics(train, q, features, selected),
-                }
-                seed_records.append(rec)
-                all_records.append(rec)
+        seed_records = _evaluate_split(train, test, retriever, seed=seed, include_hybrid=True)
+        all_records.extend(seed_records)
 
         df_seed = pd.DataFrame(seed_records)
         seed_sum = df_seed.groupby("method", as_index=False).mean(numeric_only=True)
@@ -222,7 +291,6 @@ def main():
     df = pd.DataFrame(all_records)
     df.to_csv(out / "baseline_results.csv", index=False)
 
-    # Multi-seed mean & std across runs (or single run if 1 seed configured)
     seed_df = pd.concat(seed_summaries, ignore_index=True)
     seed_df.to_csv(out / "multi_seed_runs.csv", index=False)
 
@@ -235,11 +303,21 @@ def main():
             recall_at_k_std=("recall_at_k", "std"),
             mrr_mean=("mrr", "mean"),
             mrr_std=("mrr", "std"),
+            ndcg_at_k_mean=("ndcg_at_k", "mean"),
+            ndcg_at_k_std=("ndcg_at_k", "std"),
+            gold_recall_at_k_mean=("gold_recall_at_k", "mean"),
+            gold_recall_at_k_std=("gold_recall_at_k", "std"),
+            gold_mrr_mean=("gold_mrr", "mean"),
+            gold_mrr_std=("gold_mrr", "std"),
+            gold_ndcg_at_k_mean=("gold_ndcg_at_k", "mean"),
+            gold_ndcg_at_k_std=("gold_ndcg_at_k", "std"),
             query_algorithm_coverage_mean=("query_algorithm_coverage", "mean"),
             query_algorithm_coverage_std=("query_algorithm_coverage", "std"),
             pair_sim_mean=("mean_pair_algorithm_similarity", "mean"),
             pair_sim_std=("mean_pair_algorithm_similarity", "std"),
             prompt_tokens_mean=("prompt_tokens", "mean"),
+            stage1_ms_mean=("stage1_ms", "mean"),
+            rerank_ms_mean=("rerank_ms", "mean"),
             retrieval_ms_mean=("retrieval_ms", "mean"),
         )
         multi_stats.to_csv(out / "multi_seed_summary.csv", index=False)
@@ -258,6 +336,10 @@ def main():
         "backend": backend,
         "embedding_model": emb_model if backend == "faiss" else "tfidf",
         "max_prompt_tokens": max_prompt_tokens,
+        "hybrid_fusion": hybrid_fusion,
+        "hybrid_alpha": hybrid_alpha,
+        "rrf_k": rrf_k,
+        "rerank_top_m": rerank_top_m,
         "seeds": seeds,
         "records": len(rows),
         "unique_problem_ids": int(eda.problem_id.nunique()),

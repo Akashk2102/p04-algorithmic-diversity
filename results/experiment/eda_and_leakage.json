@@ -8,6 +8,10 @@
   "backend": "faiss",
   "embedding_model": "all-MiniLM-L6-v2",
   "max_prompt_tokens": 1500,
+  "hybrid_fusion": "rrf",
+  "hybrid_alpha": 0.5,
+  "rrf_k": 60,
+  "rerank_top_m": 100,
   "seeds": [
     42,
     43,
